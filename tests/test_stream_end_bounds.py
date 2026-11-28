@@ -1,5 +1,6 @@
 import asyncio
 import socket
+import sys
 import tempfile
 import time
 import unittest
@@ -19,6 +20,7 @@ from tests.test_tls import certificate
 
 WIDE_WINDOW = 4 * 1024 * 1024
 SMALL_SOCKET_BUFFER = 4096
+WIDE_SOCKET_BUFFER = 4 * 1024 * 1024
 STALL_USERS = 4000
 FEW_USERS = 5
 ONE_CHUNK = 100
@@ -84,6 +86,9 @@ class StreamEndBoundTests(unittest.IsolatedAsyncioTestCase):
         self.paused_when_end_returned = None
         self.end_entered_at = None
         self.end_returned_at = None
+        self.narrowed = []
+        self.stalled_transport = None
+        self.held_tls_writer = None
 
     async def asyncTearDown(self):
         self.service.trailers.set()
@@ -96,19 +101,35 @@ class StreamEndBoundTests(unittest.IsolatedAsyncioTestCase):
         except TimeoutError:
             pass
 
+    def size_buffers(self, size: int):
+        for transport, option in self.narrowed:
+            if not transport.is_closing():
+                transport.get_extra_info("socket").setsockopt(socket.SOL_SOCKET, option, size)
+
     def narrow_the_path(self):
         transport = self.node.channel._protocol.connection._transport
         transport.set_write_buffer_limits(high=QUEUE_LIMIT)
-        transport.get_extra_info("socket").setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, SMALL_SOCKET_BUFFER)
-        for pair in self.relay.pairs:
-            pair.writers[0].get_extra_info("socket").setsockopt(
-                socket.SOL_SOCKET, socket.SO_RCVBUF, SMALL_SOCKET_BUFFER
-            )
+        self.narrowed = [(transport, socket.SO_SNDBUF)]
+        self.narrowed += [(pair.writers[0].transport, socket.SO_RCVBUF) for pair in self.relay.pairs]
+        self.size_buffers(SMALL_SOCKET_BUFFER)
         self.relay.up_bytes_per_second = UPLINK_BYTES_PER_SECOND
 
     def reopen_the_path(self):
+        self.size_buffers(WIDE_SOCKET_BUFFER)
+        if self.stalled_transport is not None and not self.stalled_transport.is_closing():
+            if self.held_tls_writer is not None:
+                self.held_tls_writer.resume_writing()
+            self.stalled_transport.set_write_buffer_limits()
         self.relay.restart()
         self.relay.up_bytes_per_second = None
+
+    def queue_a_ping(self, connection):
+        connection._connection.ping(bytes(8))
+        connection.flush()
+
+    def hold_the_tls_writer(self, transport):
+        self.held_tls_writer = transport._ssl_protocol
+        self.held_tls_writer.pause_writing()
 
     @contextmanager
     def path_stops_at_end(self):
@@ -119,9 +140,12 @@ class StreamEndBoundTests(unittest.IsolatedAsyncioTestCase):
             self.relay.stop()
             await asyncio.sleep(SETTLE)
             connection = stream._stream.connection
-            connection._connection.ping(bytes(8))
-            connection.flush()
-            stream._stream._transport.set_write_buffer_limits(high=1)
+            self.stalled_transport = stream._stream._transport
+            self.queue_a_ping(connection)
+            if not self.stalled_transport.get_write_buffer_size():
+                self.hold_the_tls_writer(self.stalled_transport)
+                self.queue_a_ping(connection)
+            self.stalled_transport.set_write_buffer_limits(high=1)
             self.paused_at_end = not connection.write_ready.is_set()
             try:
                 return await original(stream)
@@ -146,6 +170,8 @@ class StreamEndBoundTests(unittest.IsolatedAsyncioTestCase):
         with self.path_stops_at_end():
             sync, finished, elapsed = await self.finish_within(call, STALL_WAIT)
         self.assertTrue(self.paused_at_end)
+        if sys.platform != "win32":
+            self.assertIsNone(self.held_tls_writer, "the socket buffers took the whole sync")
         self.assertTrue(finished, f"still waiting in end() after {elapsed:.1f}s")
         self.assertTrue(self.paused_when_end_returned)
         self.assertLess(self.end_returned_at - self.end_entered_at, NODE_TIMEOUT + GRACE)
