@@ -1,10 +1,8 @@
 import asyncio
 import itertools
 import logging
-import math
 import random
 import ssl
-import time
 import weakref
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
@@ -26,7 +24,7 @@ from PasarGuardNodeBridge.controller import FailedUsers, Health, NodeAPIError, c
 from PasarGuardNodeBridge.log_stream import deliver_stream_error
 from PasarGuardNodeBridge.storage import LifecycleOperation, LifecycleStatus
 from PasarGuardNodeBridge.tls import TLSPolicy, TLSStatus, verification_error_detail
-from PasarGuardNodeBridge.utils import format_host_for_url, grpc_to_http_status, normalize_host, progress_deadline
+from PasarGuardNodeBridge.utils import format_host_for_url, grpc_to_http_status, normalize_host
 
 RequestT = TypeVar("RequestT", bound=Message)
 ResponseT = TypeVar("ResponseT", bound=Message)
@@ -59,7 +57,6 @@ class _CountedStream:
 
 class _AbortOnCloseProtocol(H2Protocol):
     last_received = 0
-    received_at = 0.0
 
     def connection_made(self, transport: asyncio.BaseTransport) -> None:
         super().connection_made(transport)
@@ -73,7 +70,6 @@ class _AbortOnCloseProtocol(H2Protocol):
 
     def data_received(self, data: bytes) -> None:
         self.last_received = next(_SEQUENCE)
-        self.received_at = time.monotonic()
         super().data_received(data)
 
     def ping(self) -> None:
@@ -104,10 +100,6 @@ class RetirableChannel(Channel):
     def silent_since(self, mark: int) -> bool:
         protocol = self._open_protocol()
         return protocol is not None and protocol.last_received < mark
-
-    def last_received_at(self) -> float:
-        protocol = self._open_protocol()
-        return 0.0 if protocol is None else protocol.received_at
 
     def retire(self, grace: float) -> None:
         self._retired = True
@@ -164,16 +156,6 @@ class RetirableChannel(Channel):
         self._open_calls -= 1
         if self._retired and not self._open_calls:
             self.close()
-
-
-class _Transfer:
-    def __init__(self, channel: object) -> None:
-        self.channel = channel
-        self.started = time.monotonic()
-
-    def quiet_for(self) -> float:
-        received = self.channel.last_received_at() if isinstance(self.channel, RetirableChannel) else 0.0
-        return time.monotonic() - max(self.started, received)
 
 
 class ProxiedChannel(RetirableChannel):
@@ -426,21 +408,14 @@ class Node(PasarGuardNode):
             raise NodeAPIError(0, str(error))
 
     async def _handle_grpc_request(
-        self,
-        method: UnaryUnaryMethod[RequestT, ResponseT],
-        request: RequestT,
-        timeout: float | None = None,
-        idle: float | None = None,
+        self, method: UnaryUnaryMethod[RequestT, ResponseT], request: RequestT, timeout: int | None = None
     ) -> ResponseT:
         """Handle a gRPC request and convert errors to NodeAPIError."""
         timeout = timeout or self._internal_timeout
         sent = next(_SEQUENCE)
         channel = getattr(method, "channel", None)
         try:
-            if idle is None:
-                return await asyncio.wait_for(method(request, metadata=self._metadata), timeout=timeout)
-            async with progress_deadline(timeout, idle, _Transfer(channel).quiet_for):
-                return await method(request, metadata=self._metadata)
+            return await asyncio.wait_for(method(request, metadata=self._metadata), timeout=timeout)
         except Exception as e:
             if isinstance(e, TimeoutError):
                 self._recycle_silent_channel(channel, sent)
@@ -589,7 +564,7 @@ class Node(PasarGuardNode):
     async def sync_users(
         self, users: list[service.User], flush_pending: bool = False, timeout: int | None = None
     ) -> service.Empty | None:
-        timeout, idle = self._sync_users_timeouts(len(users), timeout)
+        timeout = timeout or self._default_timeout
         if flush_pending:
             await self.flush_pending_users()
 
@@ -599,7 +574,6 @@ class Node(PasarGuardNode):
                 method=self._client.SyncUsers,
                 request=service.Users(users=users),
                 timeout=timeout,
-                idle=idle,
             )
         await self._clear_rejected_users(bool(users), epoch)
         return response
@@ -619,16 +593,11 @@ class Node(PasarGuardNode):
         if flush_pending:
             await self.flush_pending_users()
 
-        chunk_count = max(1, math.ceil(len(users) / chunk_size))
-        budget = timeout + self._internal_timeout * (chunk_count + 2)
         async with self._node_lock:
-            method = self._client.SyncUsersChunked
+            channel = getattr(self._client.SyncUsersChunked, "channel", None)
             sent = next(_SEQUENCE)
             try:
-                async with (
-                    progress_deadline(budget, timeout, _Transfer(getattr(method, "channel", None)).quiet_for),
-                    method.open(metadata=self._metadata) as stream,
-                ):
+                async with self._client.SyncUsersChunked.open(metadata=self._metadata) as stream:
                     if not users:
                         await asyncio.wait_for(
                             stream.send_message(service.UsersChunk(index=0, last=True)),
@@ -645,11 +614,11 @@ class Node(PasarGuardNode):
                             )
 
                     await stream.end()
-                    await stream.recv_message()
+                    await asyncio.wait_for(stream.recv_message(), timeout=timeout)
                     return []
             except Exception as e:
                 if isinstance(e, TimeoutError):
-                    self._recycle_silent_channel(getattr(method, "channel", None), sent)
+                    self._recycle_silent_channel(channel, sent)
                 error_type = type(e).__name__
                 self.logger.warning(
                     f"[{self.name}] Chunked gRPC sync failed for {len(users)} user(s) | Error: {error_type} - {e!s}"
