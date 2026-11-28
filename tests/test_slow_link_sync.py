@@ -25,6 +25,13 @@ MANY_USERS = 4000
 UPLINK_BYTES_PER_SECOND = 64 * 1024
 NODE_TIMEOUT = 2
 GRACE = 1.5
+LARGE_WINDOW = 2 * 1024 * 1024
+LARGE_WINDOW_USERS = 4150
+LARGE_WINDOW_TIMEOUT = 3
+LARGE_WINDOW_LINK_SECONDS = 4.2
+LARGE_WINDOW_LINK_BYTES_PER_SECOND = LARGE_WINDOW / LARGE_WINDOW_LINK_SECONDS
+GRPC_MESSAGE_PREFIX = 5
+LINK_READ = 16384
 
 logger = logging.getLogger("slow-link-sync-test")
 logger.setLevel(logging.CRITICAL)
@@ -65,6 +72,72 @@ def node_arguments(port: int, server_ca: str, name: str) -> dict:
         "default_timeout": NODE_TIMEOUT,
         "internal_timeout": NODE_TIMEOUT,
     }
+
+
+def chunked_payload_bytes(users: list[service.User], chunk_size: int) -> int:
+    return sum(
+        GRPC_MESSAGE_PREFIX
+        + len(
+            service.UsersChunk(
+                users=users[start : start + chunk_size], index=index, last=start + chunk_size >= len(users)
+            ).SerializeToString()
+        )
+        for index, start in enumerate(range(0, len(users), chunk_size))
+    )
+
+
+class BufferedSlowLink:
+    def __init__(self, upstream_port: int):
+        self.upstream_port = upstream_port
+        self.up_bytes_per_second: float | None = None
+        self.writers = []
+        self.server = None
+
+    async def start(self) -> int:
+        self.server = await asyncio.start_server(self._relay, "127.0.0.1", 0)
+        return self.server.sockets[0].getsockname()[1]
+
+    async def _relay(self, client_reader, client_writer):
+        upstream_reader, upstream_writer = await asyncio.open_connection("127.0.0.1", self.upstream_port)
+        self.writers += [client_writer, upstream_writer]
+        backlog = asyncio.Queue()
+        await asyncio.gather(
+            self._take(client_reader, backlog),
+            self._deliver_paced(backlog, upstream_writer),
+            self._deliver_at_once(upstream_reader, client_writer),
+            return_exceptions=True,
+        )
+
+    async def _take(self, reader, backlog):
+        loop = asyncio.get_running_loop()
+        try:
+            while data := await reader.read(LINK_READ):
+                backlog.put_nowait((loop.time(), data))
+        finally:
+            backlog.put_nowait(None)
+
+    async def _deliver_paced(self, backlog, writer):
+        loop = asyncio.get_running_loop()
+        due = 0.0
+        while (item := await backlog.get()) is not None:
+            arrived, data = item
+            if self.up_bytes_per_second:
+                due = max(due, arrived) + len(data) / self.up_bytes_per_second
+                await asyncio.sleep(due - loop.time())
+            writer.write(data)
+            await writer.drain()
+        writer.close()
+
+    async def _deliver_at_once(self, reader, writer):
+        while data := await reader.read(LINK_READ):
+            writer.write(data)
+            await writer.drain()
+        writer.close()
+
+    def close(self):
+        for writer in self.writers:
+            writer.close()
+        self.server.close()
 
 
 class SilentListener:
@@ -234,6 +307,42 @@ class RestSlowLinkSyncTests(StalledFullSyncBounds, FullSyncBounds, SlowLinkCase)
         self.assertEqual(self.synced, [])
 
 
+class GrpcLargeWindowChunkedSyncTests(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        with tempfile.TemporaryDirectory() as directory:
+            server_ssl, server_ca, _ = certificate(directory)
+        self.service = NodeService()
+        window = Configuration(http2_connection_window_size=LARGE_WINDOW, http2_stream_window_size=LARGE_WINDOW)
+        self.server = Server([self.service], config=window)
+        await self.server.start("127.0.0.1", 0, ssl=server_ssl)
+        self.link = BufferedSlowLink(self.server._server.sockets[0].getsockname()[1])
+        self.node = GrpcNode(**node_arguments(await self.link.start(), server_ca, "large-window-grpc"))
+        self.assertIsNotNone(await self.node.get_backend_stats(timeout=5))
+
+    async def asyncTearDown(self):
+        self.node._close_chan()
+        await self.node._json_client.close()
+        self.link.close()
+        self.server.close()
+        try:
+            await asyncio.wait_for(self.server.wait_closed(), 2)
+        except TimeoutError:
+            pass
+
+    async def test_a_chunked_sync_that_fills_a_multi_megabyte_window_reaches_a_live_node_on_a_slow_link(self):
+        users = realistic_users(LARGE_WINDOW_USERS)
+        payload = chunked_payload_bytes(users, ONE_CHUNK)
+        self.assertLess(payload, LARGE_WINDOW)
+        self.assertGreater(payload / LARGE_WINDOW_LINK_BYTES_PER_SECOND, LARGE_WINDOW_TIMEOUT)
+        self.assertLess(LARGE_WINDOW / 2 / LARGE_WINDOW_LINK_BYTES_PER_SECOND, LARGE_WINDOW_TIMEOUT)
+        self.link.up_bytes_per_second = LARGE_WINDOW_LINK_BYTES_PER_SECOND
+        started = time.monotonic()
+        failed = await self.node.sync_users_chunked(users, chunk_size=ONE_CHUNK, timeout=LARGE_WINDOW_TIMEOUT)
+        self.assertEqual(len(failed), 0, getattr(failed, "detail", ""))
+        self.assertGreater(time.monotonic() - started, LARGE_WINDOW_TIMEOUT)
+        self.assertEqual(len(self.service.synced_users[-1]), LARGE_WINDOW_USERS)
+
+
 @unittest.skipIf(uvloop is None, "uvloop is unavailable on this platform")
 class UVLoopGrpcSlowLinkSyncTests(UVLoopCase, GrpcSlowLinkSyncTests):
     pass
@@ -241,6 +350,11 @@ class UVLoopGrpcSlowLinkSyncTests(UVLoopCase, GrpcSlowLinkSyncTests):
 
 @unittest.skipIf(uvloop is None, "uvloop is unavailable on this platform")
 class UVLoopRestSlowLinkSyncTests(UVLoopCase, RestSlowLinkSyncTests):
+    pass
+
+
+@unittest.skipIf(uvloop is None, "uvloop is unavailable on this platform")
+class UVLoopGrpcLargeWindowChunkedSyncTests(UVLoopCase, GrpcLargeWindowChunkedSyncTests):
     pass
 
 
