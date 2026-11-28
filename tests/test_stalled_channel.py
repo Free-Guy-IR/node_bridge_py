@@ -411,6 +411,20 @@ class RepeatedSilenceTests(StalledNodeCase):
             self.assertEqual(self.relay.accepted, 2)
             self.assertEqual(self.relay.open, 2)
 
+    async def test_a_replacement_that_has_answered_calls_is_replaced_at_once_when_it_stalls(self):
+        node = await self.connected_node("second-stall")
+        outcomes = []
+        for _ in range(2):
+            self.relay.stall()
+            for _ in range(3):
+                try:
+                    await node.get_backend_stats(timeout=1)
+                    outcomes.append("answered")
+                except NodeAPIError as error:
+                    outcomes.append(error.detail)
+        self.assertEqual(outcomes, ["Request timed out", "answered", "answered"] * 2)
+        self.assertEqual(self.relay.accepted, 3)
+
     async def test_a_connection_that_stops_answering_after_an_earlier_replacement_is_dropped_and_reopened(self):
         node = await self.connected_node("stall-after-replacement", timeout=1)
         with patch.object(grpc_transport, "SILENT_CONNECTION_PING_TIMEOUT", SHORT_PING_WINDOW, create=True):
