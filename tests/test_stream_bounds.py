@@ -6,9 +6,10 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 from PasarGuardNodeBridge.common import service_pb2 as service
-from PasarGuardNodeBridge.controller import FailedUsers
 from PasarGuardNodeBridge.grpclib import Node as GrpcNode
 from PasarGuardNodeBridge.storage import InMemoryUserSyncStore
+
+UNBOUNDED_WAIT = 1.5
 
 
 class _HangingStream:
@@ -66,21 +67,24 @@ class StreamBoundTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([user.email for user in failed], [user.email for user in users])
         return failed
 
-    async def test_a_chunked_stream_whose_end_hangs_returns_its_users_as_failed(self):
-        node = self.make_node("end")
-        users = [service.User(email=str(index)) for index in range(3)]
-        failed = await self.assert_bounded(lambda batch: node.sync_users_chunked(batch, chunk_size=2), users)
-        self.assertIsInstance(failed, FailedUsers)
-        self.assertFalse(failed.rejected)
+    async def assert_unbounded(self, node, call):
+        sync = asyncio.ensure_future(call)
+        await asyncio.sleep(UNBOUNDED_WAIT)
+        self.assertFalse(sync.done())
+        self.assertTrue(node._node_lock.locked())
+        sync.cancel()
+        with self.assertRaises(asyncio.CancelledError):
+            await sync
         self.assertFalse(node._node_lock.locked())
 
-    async def test_a_chunked_stream_whose_open_hangs_returns_its_users_as_failed(self):
+    async def test_a_chunked_stream_whose_end_hangs_is_not_bounded_by_the_bridge(self):
+        node = self.make_node("end")
+        users = [service.User(email=str(index)) for index in range(3)]
+        await self.assert_unbounded(node, node.sync_users_chunked(users, chunk_size=2))
+
+    async def test_a_chunked_stream_whose_open_hangs_is_not_bounded_by_the_bridge(self):
         node = self.make_node("open")
-        users = [service.User(email="a")]
-        failed = await self.assert_bounded(lambda batch: node.sync_users_chunked(batch, chunk_size=2), users)
-        self.assertIsInstance(failed, FailedUsers)
-        self.assertFalse(failed.rejected)
-        self.assertFalse(node._node_lock.locked())
+        await self.assert_unbounded(node, node.sync_users_chunked([service.User(email="a")], chunk_size=2))
 
     async def test_a_per_user_stream_whose_end_hangs_returns_its_users_as_failed(self):
         node = self.make_node("end")

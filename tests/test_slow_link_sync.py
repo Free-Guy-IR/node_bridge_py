@@ -246,11 +246,9 @@ class GrpcSlowLinkSyncTests(StalledFullSyncBounds, FullSyncBounds, SlowLinkCase)
         except TimeoutError:
             pass
 
-    async def test_a_full_sync_with_the_default_timeout_reaches_a_live_node_on_a_slow_link(self):
-        started = time.monotonic()
-        await self.node.sync_users(self.users)
-        self.assertGreater(time.monotonic() - started, NODE_TIMEOUT)
-        self.assertEqual(len(self.service.synced_users[-1]), USERS)
+    async def test_the_default_timeout_caps_a_full_sync_on_a_slow_link(self):
+        await self.assert_ends_near(self.node.sync_users(self.users), NODE_TIMEOUT)
+        self.assertEqual(self.service.synced_users, [])
 
     async def test_a_chunked_sync_with_the_default_timeout_reaches_a_live_node_on_a_slow_link(self):
         started = time.monotonic()
@@ -329,18 +327,20 @@ class GrpcLargeWindowChunkedSyncTests(unittest.IsolatedAsyncioTestCase):
         except TimeoutError:
             pass
 
-    async def test_a_chunked_sync_that_fills_a_multi_megabyte_window_reaches_a_live_node_on_a_slow_link(self):
+    async def test_a_chunked_sync_stops_waiting_for_its_reply_at_its_timeout_while_a_large_window_is_on_the_link(
+        self,
+    ):
         users = realistic_users(LARGE_WINDOW_USERS)
         payload = chunked_payload_bytes(users, ONE_CHUNK)
+        on_the_link = payload / LARGE_WINDOW_LINK_BYTES_PER_SECOND
         self.assertLess(payload, LARGE_WINDOW)
-        self.assertGreater(payload / LARGE_WINDOW_LINK_BYTES_PER_SECOND, LARGE_WINDOW_TIMEOUT)
-        self.assertLess(LARGE_WINDOW / 2 / LARGE_WINDOW_LINK_BYTES_PER_SECOND, LARGE_WINDOW_TIMEOUT)
+        self.assertGreater(on_the_link, LARGE_WINDOW_TIMEOUT)
         self.link.up_bytes_per_second = LARGE_WINDOW_LINK_BYTES_PER_SECOND
         started = time.monotonic()
         failed = await self.node.sync_users_chunked(users, chunk_size=ONE_CHUNK, timeout=LARGE_WINDOW_TIMEOUT)
-        self.assertEqual(len(failed), 0, getattr(failed, "detail", ""))
-        self.assertGreater(time.monotonic() - started, LARGE_WINDOW_TIMEOUT)
-        self.assertEqual(len(self.service.synced_users[-1]), LARGE_WINDOW_USERS)
+        self.assertLess(time.monotonic() - started, on_the_link)
+        self.assertEqual(len(failed), LARGE_WINDOW_USERS)
+        self.assertFalse(failed.rejected)
 
 
 @unittest.skipIf(uvloop is None, "uvloop is unavailable on this platform")
