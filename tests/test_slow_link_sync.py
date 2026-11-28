@@ -116,15 +116,17 @@ class FullSyncBounds:
 
 
 class StalledFullSyncBounds:
+    stalled_users = MANY_USERS
+
     async def test_a_full_sync_on_a_connection_that_stops_forwarding_ends_near_the_default_timeout(self):
         self.relay.up_bytes_per_second = None
         self.relay.stall()
-        await self.assert_ends_near(self.node.sync_users(realistic_users(MANY_USERS)), NODE_TIMEOUT)
+        await self.assert_ends_near(self.node.sync_users(realistic_users(self.stalled_users)), NODE_TIMEOUT)
 
     async def test_a_full_sync_on_a_connection_that_stops_reading_ends_near_the_default_timeout(self):
         self.relay.up_bytes_per_second = None
         self.relay.hold()
-        await self.assert_ends_near(self.node.sync_users(realistic_users(MANY_USERS)), NODE_TIMEOUT)
+        await self.assert_ends_near(self.node.sync_users(realistic_users(self.stalled_users)), NODE_TIMEOUT)
 
     async def test_a_chunked_sync_whose_reply_never_comes_ends_near_its_timeout(self):
         self.relay.up_bytes_per_second = None
@@ -185,7 +187,9 @@ class GrpcSlowLinkSyncTests(StalledFullSyncBounds, FullSyncBounds, SlowLinkCase)
         self.assertEqual(len(self.service.synced_users[-1]), USERS)
 
 
-class RestSlowLinkSyncTests(FullSyncBounds, SlowLinkCase):
+class RestSlowLinkSyncTests(StalledFullSyncBounds, FullSyncBounds, SlowLinkCase):
+    stalled_users = BOUND_USERS
+
     def make_node(self, port: int, name: str) -> RestNode:
         return RestNode(**node_arguments(port, self.server_ca, name))
 
@@ -225,11 +229,9 @@ class RestSlowLinkSyncTests(FullSyncBounds, SlowLinkCase):
         self.relay.close()
         await self.runner.cleanup()
 
-    async def test_a_full_sync_with_the_default_timeout_reaches_a_live_rest_node_on_a_slow_link(self):
-        started = time.monotonic()
-        await self.node.sync_users(self.users)
-        self.assertGreater(time.monotonic() - started, NODE_TIMEOUT)
-        self.assertEqual(self.synced, [USERS])
+    async def test_the_default_timeout_caps_a_full_sync_on_a_slow_link(self):
+        await self.assert_ends_near(self.node.sync_users(self.users), NODE_TIMEOUT)
+        self.assertEqual(self.synced, [])
 
 
 @unittest.skipIf(uvloop is None, "uvloop is unavailable on this platform")
