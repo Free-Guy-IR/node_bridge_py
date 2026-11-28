@@ -1,3 +1,6 @@
+import asyncio
+from collections.abc import AsyncIterator, Callable
+from contextlib import asynccontextmanager
 from http import HTTPStatus
 from ipaddress import ip_address
 
@@ -18,6 +21,28 @@ from PasarGuardNodeBridge.common.service_pb2 import (
     Vmess,
     Wireguard,
 )
+
+
+@asynccontextmanager
+async def progress_deadline(total: float, idle: float, quiet_for: Callable[[], float]) -> AsyncIterator[None]:
+    loop = asyncio.get_running_loop()
+    async with asyncio.timeout(total) as deadline:
+
+        def check() -> None:
+            nonlocal handle
+            if deadline.expired():
+                return
+            quiet = quiet_for()
+            if quiet >= idle:
+                deadline.reschedule(loop.time())
+            else:
+                handle = loop.call_later(idle - quiet, check)
+
+        handle = loop.call_later(idle, check)
+        try:
+            yield
+        finally:
+            handle.cancel()
 
 
 def create_user(email: str, proxies: Proxy, inbounds: list[str]) -> User:

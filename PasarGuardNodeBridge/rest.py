@@ -148,9 +148,10 @@ class Node(PasarGuardNode):
         self,
         method: str,
         endpoint: str,
-        timeout: int,
+        timeout: float,
         proto_message: Message | None = None,
         proto_response_class: type[ProtoMessageT] | None = None,
+        connect_timeout: float | None = None,
     ) -> ProtoMessageT | bytes:
         """Handle common REST API call logic with protobuf support (async)."""
         request_data = None
@@ -160,7 +161,7 @@ class Node(PasarGuardNode):
 
         try:
             async with self._client.request(
-                method=method, url=endpoint, data=request_data, timeout=make_timeout(timeout)
+                method=method, url=endpoint, data=request_data, timeout=make_timeout(timeout, connect_timeout)
             ) as raw_response:
                 response = await buffer_response(raw_response)
             response.raise_for_status()
@@ -319,7 +320,7 @@ class Node(PasarGuardNode):
     async def sync_users(
         self, users: list[service.User], flush_pending: bool = False, timeout: int | None = None
     ) -> service.Empty | None:
-        timeout = self._sync_users_timeout(len(users), timeout)
+        timeout, connect_timeout = self._sync_users_timeouts(len(users), timeout)
         if flush_pending:
             await self.flush_pending_users()
 
@@ -331,6 +332,7 @@ class Node(PasarGuardNode):
                 timeout=timeout,
                 proto_message=service.Users(users=users),
                 proto_response_class=service.Empty,
+                connect_timeout=connect_timeout,
             )
         await self._clear_rejected_users(bool(users), epoch)
         return response

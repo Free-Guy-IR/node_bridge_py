@@ -11,11 +11,12 @@ import aiohttp
 from PasarGuardNodeBridge.tls import NodeTCPConnector, PinnedTCPConnector, TLSPolicy, TLSStatus
 
 
-def make_timeout(timeout: float | None) -> aiohttp.ClientTimeout:
+def make_timeout(timeout: float | None, connect: float | None = None) -> aiohttp.ClientTimeout:
     """Apply the same timeout value across aiohttp's available request phases."""
     if timeout is None:
         return aiohttp.ClientTimeout(total=None)
-    return aiohttp.ClientTimeout(total=timeout, connect=timeout, sock_connect=timeout, sock_read=timeout)
+    connect = timeout if connect is None else connect
+    return aiohttp.ClientTimeout(total=timeout, connect=connect, sock_connect=connect, sock_read=timeout)
 
 
 @dataclass(slots=True)
