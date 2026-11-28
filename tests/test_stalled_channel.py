@@ -104,6 +104,8 @@ class NodeService:
 class _Pair:
     def __init__(self, client_writer):
         self.stalled = False
+        self.flowing = asyncio.Event()
+        self.flowing.set()
         self.writers = [client_writer]
 
 
@@ -125,9 +127,13 @@ class StallingRelay:
         for pair in self.pairs:
             pair.stalled = True
 
+    def hold(self):
+        for pair in self.pairs:
+            pair.flowing.clear()
+
     async def _pump(self, pair: _Pair, reader, writer, downstream: bool):
         try:
-            while data := await reader.read(16384):
+            while await pair.flowing.wait() and (data := await reader.read(16384)):
                 rate = self.down_bytes_per_second if downstream else self.up_bytes_per_second
                 if rate:
                     await asyncio.sleep(len(data) / rate)
@@ -163,6 +169,7 @@ class StallingRelay:
 
     def close(self):
         for pair in self.pairs:
+            pair.flowing.set()
             for writer in pair.writers:
                 writer.close()
         self.server.close()

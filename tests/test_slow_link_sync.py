@@ -6,19 +6,25 @@ import unittest
 import uuid
 
 from aiohttp import web
+from grpclib.config import Configuration
 from grpclib.server import Server
 
+from PasarGuardNodeBridge import NodeAPIError
 from PasarGuardNodeBridge.common import service_pb2 as service
 from PasarGuardNodeBridge.grpclib import Node as GrpcNode
 from PasarGuardNodeBridge.rest import Node as RestNode
 from PasarGuardNodeBridge.storage import InMemoryNodeLifecycleCoordinator, InMemoryUserSyncStore
 from PasarGuardNodeBridge.utils import create_proxy, create_user
-from tests.test_stalled_channel import NodeService, StallingRelay, UVLoopCase, uvloop
+from tests.test_stalled_channel import GRPC_GO_INITIAL_WINDOW, NodeService, StallingRelay, UVLoopCase, uvloop
 from tests.test_tls import certificate
 
 USERS = 640
+BOUND_USERS = 1000
+ONE_CHUNK = 100
+MANY_USERS = 4000
 UPLINK_BYTES_PER_SECOND = 64 * 1024
 NODE_TIMEOUT = 2
+GRACE = 1.5
 
 logger = logging.getLogger("slow-link-sync-test")
 logger.setLevel(logging.CRITICAL)
@@ -61,30 +67,103 @@ def node_arguments(port: int, server_ca: str, name: str) -> dict:
     }
 
 
+class SilentListener:
+    def __init__(self):
+        self.release = asyncio.Event()
+        self.writers = []
+        self.server = None
+
+    async def start(self) -> int:
+        self.server = await asyncio.start_server(self._hold, "127.0.0.1", 0)
+        return self.server.sockets[0].getsockname()[1]
+
+    async def _hold(self, reader, writer):
+        self.writers.append(writer)
+        await self.release.wait()
+
+    def close(self):
+        self.release.set()
+        for writer in self.writers:
+            writer.close()
+        self.server.close()
+
+
 class SlowLinkCase(unittest.IsolatedAsyncioTestCase):
     def assert_slower_than_the_default_timeout(self, users: list[service.User]):
         seconds = len(service.Users(users=users).SerializeToString()) / UPLINK_BYTES_PER_SECOND
         self.assertGreater(seconds, NODE_TIMEOUT * 2)
 
+    async def assert_ends_near(self, sync, seconds: float):
+        started = time.monotonic()
+        with self.assertRaises(NodeAPIError) as ended:
+            await asyncio.wait_for(sync, seconds * 3)
+        self.assertEqual(ended.exception.code, -1, ended.exception.detail)
+        self.assertLess(time.monotonic() - started, seconds + GRACE)
 
-class GrpcSlowLinkSyncTests(SlowLinkCase):
+
+class FullSyncBounds:
+    async def test_a_full_sync_to_a_node_that_never_answers_tls_ends_near_the_default_timeout(self):
+        listener = SilentListener()
+        node = self.make_node(await listener.start(), "silent-tls")
+        try:
+            await self.assert_ends_near(node.sync_users(realistic_users(BOUND_USERS)), NODE_TIMEOUT)
+        finally:
+            await self.close_node(node)
+            listener.close()
+
+    async def test_an_explicit_timeout_caps_a_full_sync_on_a_slow_link(self):
+        await self.assert_ends_near(self.node.sync_users(self.users, timeout=1), 1)
+
+
+class StalledFullSyncBounds:
+    async def test_a_full_sync_on_a_connection_that_stops_forwarding_ends_near_the_default_timeout(self):
+        self.relay.up_bytes_per_second = None
+        self.relay.stall()
+        await self.assert_ends_near(self.node.sync_users(realistic_users(MANY_USERS)), NODE_TIMEOUT)
+
+    async def test_a_full_sync_on_a_connection_that_stops_reading_ends_near_the_default_timeout(self):
+        self.relay.up_bytes_per_second = None
+        self.relay.hold()
+        await self.assert_ends_near(self.node.sync_users(realistic_users(MANY_USERS)), NODE_TIMEOUT)
+
+    async def test_a_chunked_sync_whose_reply_never_comes_ends_near_its_timeout(self):
+        self.relay.up_bytes_per_second = None
+        self.relay.stall()
+        users = realistic_users(ONE_CHUNK)
+        started = time.monotonic()
+        failed = await asyncio.wait_for(self.node.sync_users_chunked(users, chunk_size=ONE_CHUNK), NODE_TIMEOUT * 3)
+        self.assertLess(time.monotonic() - started, NODE_TIMEOUT + GRACE)
+        self.assertEqual(len(failed), ONE_CHUNK)
+        self.assertFalse(failed.rejected)
+
+
+class GrpcSlowLinkSyncTests(StalledFullSyncBounds, FullSyncBounds, SlowLinkCase):
+    def make_node(self, port: int, name: str) -> GrpcNode:
+        return GrpcNode(**node_arguments(port, self.server_ca, name))
+
+    async def close_node(self, node: GrpcNode):
+        node._close_chan()
+        await node._json_client.close()
+
     async def asyncSetUp(self):
         with tempfile.TemporaryDirectory() as directory:
-            server_ssl, server_ca, _ = certificate(directory)
+            server_ssl, self.server_ca, _ = certificate(directory)
         self.service = NodeService()
-        self.server = Server([self.service])
+        window = Configuration(
+            http2_connection_window_size=GRPC_GO_INITIAL_WINDOW, http2_stream_window_size=GRPC_GO_INITIAL_WINDOW
+        )
+        self.server = Server([self.service], config=window)
         await self.server.start("127.0.0.1", 0, ssl=server_ssl)
         self.relay = StallingRelay(self.server._server.sockets[0].getsockname()[1])
         port = await self.relay.start()
-        self.node = GrpcNode(**node_arguments(port, server_ca, "slow-link-grpc"))
+        self.node = self.make_node(port, "slow-link-grpc")
         self.assertIsNotNone(await self.node.get_backend_stats(timeout=5))
         self.relay.up_bytes_per_second = UPLINK_BYTES_PER_SECOND
         self.users = realistic_users(USERS)
         self.assert_slower_than_the_default_timeout(self.users)
 
     async def asyncTearDown(self):
-        self.node._close_chan()
-        await self.node._json_client.close()
+        await self.close_node(self.node)
         self.relay.close()
         self.server.close()
         try:
@@ -106,10 +185,17 @@ class GrpcSlowLinkSyncTests(SlowLinkCase):
         self.assertEqual(len(self.service.synced_users[-1]), USERS)
 
 
-class RestSlowLinkSyncTests(SlowLinkCase):
+class RestSlowLinkSyncTests(FullSyncBounds, SlowLinkCase):
+    def make_node(self, port: int, name: str) -> RestNode:
+        return RestNode(**node_arguments(port, self.server_ca, name))
+
+    async def close_node(self, node: RestNode):
+        await node._client.close()
+        await node._json_client.close()
+
     async def asyncSetUp(self):
         with tempfile.TemporaryDirectory() as directory:
-            server_ssl, server_ca, _ = certificate(directory)
+            server_ssl, self.server_ca, _ = certificate(directory)
         self.synced = []
 
         async def sync(request):
@@ -128,15 +214,14 @@ class RestSlowLinkSyncTests(SlowLinkCase):
         await site.start()
         self.relay = StallingRelay(site._server.sockets[0].getsockname()[1])
         port = await self.relay.start()
-        self.node = RestNode(**node_arguments(port, server_ca, "slow-link-rest"))
+        self.node = self.make_node(port, "slow-link-rest")
         self.assertIsNotNone(await self.node.get_backend_stats(timeout=5))
         self.relay.up_bytes_per_second = UPLINK_BYTES_PER_SECOND
         self.users = realistic_users(USERS)
         self.assert_slower_than_the_default_timeout(self.users)
 
     async def asyncTearDown(self):
-        await self.node._client.close()
-        await self.node._json_client.close()
+        await self.close_node(self.node)
         self.relay.close()
         await self.runner.cleanup()
 
