@@ -1,6 +1,7 @@
 import asyncio
 import itertools
 import logging
+import math
 import random
 import ssl
 import weakref
@@ -593,11 +594,16 @@ class Node(PasarGuardNode):
         if flush_pending:
             await self.flush_pending_users()
 
+        chunk_count = max(1, math.ceil(len(users) / chunk_size))
+        budget = timeout + self._internal_timeout * (chunk_count + 2)
         async with self._node_lock:
             channel = getattr(self._client.SyncUsersChunked, "channel", None)
             sent = next(_SEQUENCE)
             try:
-                async with self._client.SyncUsersChunked.open(metadata=self._metadata) as stream:
+                async with (
+                    asyncio.timeout(budget),
+                    self._client.SyncUsersChunked.open(metadata=self._metadata) as stream,
+                ):
                     if not users:
                         await asyncio.wait_for(
                             stream.send_message(service.UsersChunk(index=0, last=True)),
@@ -613,7 +619,7 @@ class Node(PasarGuardNode):
                                 timeout=self._internal_timeout,
                             )
 
-                    await stream.end()
+                    await asyncio.wait_for(stream.end(), timeout=self._internal_timeout)
                     await asyncio.wait_for(stream.recv_message(), timeout=timeout)
                     return []
             except Exception as e:
