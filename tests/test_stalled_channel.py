@@ -16,6 +16,7 @@ from grpclib.server import Server
 
 import PasarGuardNodeBridge.grpclib as grpc_transport
 from PasarGuardNodeBridge import NodeAPIError
+from PasarGuardNodeBridge.common import service_grpc
 from PasarGuardNodeBridge.common import service_pb2 as service
 from PasarGuardNodeBridge.grpclib import Node as GrpcNode
 from PasarGuardNodeBridge.storage import InMemoryNodeLifecycleCoordinator, InMemoryUserSyncStore
@@ -35,6 +36,7 @@ SLOW_REPLY_BYTES = 256 * 1024
 SLOW_LINK_BYTES_PER_SECOND = 64 * 1024
 GRPC_GO_INITIAL_WINDOW = 65535
 INTERLEAVING_ROUNDS = 12
+TRICKLE_BYTES = 128 * 1024
 SWAPS = ("none", "tls", "connect", "both")
 
 logger = logging.getLogger("stalled-channel-test")
@@ -310,6 +312,40 @@ class ReplacementSafetyTests(StalledNodeCase):
         self.assertEqual(self.relay.accepted, 2)
         self.assertEqual(await self.relay.settle_to(1), 1)
 
+    async def test_closing_the_node_closes_a_replaced_connection_that_still_serves_a_call(self):
+        node = await self.connected_node("replaced-teardown", timeout=1)
+        first = node.channel
+        with patch.object(grpc_transport, "SILENT_CONNECTION_PING_TIMEOUT", SHORT_PING_WINDOW, create=True):
+            held = self.keep(node.get_system_stats(timeout=30))
+            await asyncio.wait_for(self.service.held_arrived.wait(), 2)
+            with self.assertRaises(NodeAPIError):
+                await node.get_system_stats(timeout=1)
+            self.assertIsNot(node.channel, first)
+            await asyncio.sleep(SHORT_PING_WINDOW * 2)
+            self.assertEqual(self.relay.open, 1)
+            node._close_chan()
+            self.assertEqual(await self.relay.settle_to(0), 0)
+            with self.assertRaises(NodeAPIError):
+                await asyncio.wait_for(held, 5)
+
+    async def test_a_silent_timeout_on_a_channel_the_node_is_not_using_leaves_its_channel_alone(self):
+        node = make_node(self.port, "foreign-channel", self.server_ca)
+        self.nodes.append(node)
+        foreign = node._make_channel(keepalive=False)
+        stub = service_grpc.NodeServiceStub(foreign)
+        try:
+            self.assertIsNotNone(await node._handle_grpc_request(stub.GetBackendStats, service.Empty(), timeout=5))
+            self.relay.stall()
+            current = node.channel
+            self.assertIsNotNone(await node.get_backend_stats(timeout=5))
+            with self.assertRaises(NodeAPIError):
+                await node._handle_grpc_request(stub.GetBackendStats, service.Empty(), timeout=1)
+            self.assertIs(node.channel, current)
+            self.assertIsNotNone(await node.get_backend_stats(timeout=5))
+            self.assertEqual(self.relay.accepted, 2)
+        finally:
+            foreign.close()
+
     async def test_a_connection_still_delivering_a_slow_reply_is_not_replaced(self):
         node = await self.connected_node("slow-download")
         first = node.channel
@@ -369,6 +405,7 @@ class SlowUploadSafetyTests(StalledNodeCase):
 
 @dataclass
 class CallRecord:
+    kind: str
     started_on_stalled: bool
     tls_reconfigured_during_call: bool
     succeeded: bool
@@ -416,7 +453,7 @@ class StalledChannelInterleavingTests(StalledNodeCase):
                 succeeded = True
             except NodeAPIError as exc:
                 succeeded, error = False, exc.detail
-            records.append(CallRecord(started_on is stalled, state["tls"] != tls_before, succeeded, error))
+            records.append(CallRecord(kind, started_on is stalled, state["tls"] != tls_before, succeeded, error))
 
         async def reconfigure(delay: float):
             await asyncio.sleep(delay)
@@ -454,6 +491,24 @@ class StalledChannelInterleavingTests(StalledNodeCase):
         self.assertEqual(left_open, [], f"round {round_index}: a replaced channel kept its connection")
         self.assertIsNotNone(node.channel._protocol)
         self.assertLessEqual(counter.recycles, 1, f"round {round_index}")
+        if swaps == "none":
+            self.assertEqual(counter.recycles, 1, f"round {round_index}: the silent channel was not replaced")
+            held_errors = [record.error for record in records if record.kind == "held"]
+            self.assertTrue(held_errors, f"round {round_index}")
+            self.assertTrue(
+                all(error.startswith("Stream terminated") for error in held_errors),
+                f"round {round_index}: calls left on the silent channel outlived its unanswered ping: {held_errors}",
+            )
+            self.relay.down_bytes_per_second = TRICKLE_BYTES
+            trickle = asyncio.create_task(
+                node.get_stats(service.StatType.UsersStat, reset=False, name=str(TRICKLE_BYTES), timeout=10)
+            )
+            await asyncio.sleep(0.2)
+            with self.assertRaises(NodeAPIError):
+                await node.get_system_stats(timeout=0.4)
+            self.assertEqual(len((await trickle).stats[0].name), TRICKLE_BYTES)
+            self.relay.down_bytes_per_second = None
+            self.assertEqual(counter.recycles, 1, f"round {round_index}: a connection still delivering was replaced")
         node._close_chan()
         self.assertEqual(await self.relay.settle_to(0), 0, f"round {round_index}: connections left after teardown")
         connects.clear()
