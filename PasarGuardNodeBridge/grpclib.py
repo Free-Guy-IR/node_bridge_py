@@ -120,11 +120,28 @@ class RetirableChannel(Channel):
         protocol = self._open_protocol()
         if protocol is None:
             return
+        if self._ping_timer is not None:
+            self._ping_timer.cancel()
         asked = next(_SEQUENCE)
         protocol.ping()
         self._ping_timer = asyncio.get_running_loop().call_later(
             answer_within, self._close_if_unanswered, protocol, asked
         )
+
+    def drop_unless_answered(self, answer_within: float) -> None:
+        protocol = self._open_protocol()
+        if protocol is None or self._ping_timer is not None:
+            return
+        asked = next(_SEQUENCE)
+        protocol.ping()
+        self._ping_timer = asyncio.get_running_loop().call_later(
+            answer_within, self._drop_if_unanswered, protocol, asked
+        )
+
+    def _drop_if_unanswered(self, protocol: _AbortOnCloseProtocol, asked: int) -> None:
+        self._ping_timer = None
+        if self._protocol is protocol and self.silent_since(asked):
+            protocol.processor.close("Connection lost: the node did not answer a ping")
 
     def _close_if_unanswered(self, protocol: _AbortOnCloseProtocol, asked: int) -> None:
         self._ping_timer = None
@@ -245,6 +262,7 @@ class Node(PasarGuardNode):
         **kwargs: Any,
     ) -> None:
         self._retired_channels: weakref.WeakSet[RetirableChannel] = weakref.WeakSet()
+        self._replacement: weakref.ref[RetirableChannel] | None = None
         host_for_url = format_host_for_url(address)
         service_url = f"https://{host_for_url}:{api_port}/"
         super().__init__(
@@ -333,8 +351,13 @@ class Node(PasarGuardNode):
             return
         if not channel.silent_since(sent):
             return
+        unproven = self._replacement is not None and self._replacement() is channel and not channel._calls_succeeded
+        if unproven:
+            channel.drop_unless_answered(SILENT_CONNECTION_PING_TIMEOUT)
+            return
         self.channel = self._make_channel(keepalive=self._keepalive)
         self._client = service_grpc.NodeServiceStub(self.channel)
+        self._replacement = weakref.ref(self.channel)
         self._retired_channels.add(channel)
         channel.retire_unless_answered(RETIRED_CHANNEL_GRACE, SILENT_CONNECTION_PING_TIMEOUT)
         self.logger.warning(
