@@ -382,6 +382,53 @@ class ReplacementSafetyTests(StalledNodeCase):
         self.assertEqual(await self.relay.settle_to(0), 0)
 
 
+class RepeatedSilenceTests(StalledNodeCase):
+    async def replace_once_keeping_the_old_connection(self, node: GrpcNode):
+        first = node.channel
+        self.keep(node.get_system_stats(timeout=30))
+        await asyncio.wait_for(self.service.held_arrived.wait(), 2)
+        with self.assertRaises(NodeAPIError):
+            await node.get_system_stats(timeout=0.5)
+        self.assertIsNot(node.channel, first)
+        await asyncio.sleep(SHORT_PING_WINDOW * 2)
+        self.assertIsNotNone(first._protocol)
+        second = node.channel
+        self.service.held_arrived.clear()
+        self.keep(node.get_system_stats(timeout=30))
+        await asyncio.wait_for(self.service.held_arrived.wait(), 2)
+        self.assertEqual(self.relay.accepted, 2)
+        return second
+
+    async def test_a_node_that_answers_pings_but_not_calls_gets_no_new_connection_per_silent_call(self):
+        node = await self.connected_node("stuck-handler", timeout=1)
+        with patch.object(grpc_transport, "SILENT_CONNECTION_PING_TIMEOUT", SHORT_PING_WINDOW, create=True):
+            second = await self.replace_once_keeping_the_old_connection(node)
+            for _ in range(4):
+                with self.assertRaises(NodeAPIError):
+                    await node.get_system_stats(timeout=0.5)
+                await asyncio.sleep(SHORT_PING_WINDOW * 2)
+            self.assertIs(node.channel, second)
+            self.assertEqual(self.relay.accepted, 2)
+            self.assertEqual(self.relay.open, 2)
+
+    async def test_a_connection_that_stops_answering_after_an_earlier_replacement_is_dropped_and_reopened(self):
+        node = await self.connected_node("stall-after-replacement", timeout=1)
+        with patch.object(grpc_transport, "SILENT_CONNECTION_PING_TIMEOUT", SHORT_PING_WINDOW, create=True):
+            await self.replace_once_keeping_the_old_connection(node)
+            self.relay.stall()
+            with self.assertRaises(NodeAPIError):
+                await node.get_backend_stats(timeout=0.5)
+            started = time.monotonic()
+            answered = None
+            while answered is None and time.monotonic() - started < 5:
+                try:
+                    answered = await node.get_backend_stats(timeout=0.5)
+                except NodeAPIError:
+                    await asyncio.sleep(0.05)
+            self.assertIsNotNone(answered)
+            self.assertLess(time.monotonic() - started, SHORT_PING_WINDOW + 2)
+
+
 class SlowUploadSafetyTests(StalledNodeCase):
     server_window = GRPC_GO_INITIAL_WINDOW
 
@@ -570,6 +617,11 @@ class UVLoopReplacementSafetyTests(UVLoopCase, ReplacementSafetyTests):
 
 @unittest.skipIf(uvloop is None, "uvloop is unavailable on this platform")
 class UVLoopSlowUploadSafetyTests(UVLoopCase, SlowUploadSafetyTests):
+    pass
+
+
+@unittest.skipIf(uvloop is None, "uvloop is unavailable on this platform")
+class UVLoopRepeatedSilenceTests(UVLoopCase, RepeatedSilenceTests):
     pass
 
 
