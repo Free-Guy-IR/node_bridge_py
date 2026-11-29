@@ -106,7 +106,7 @@ class QueueStoreTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(await self.store.has_pending("node"))
         self.assertEqual(await self.claim(), [])
         self.assertEqual(await self.store.capture_queued("node"), (captured, 0))
-        await asyncio.sleep(0.06)
+        await asyncio.sleep(0.1)
         self.assertTrue(await self.store.has_pending("node"))
         again = await self.claim()
         self.assertEqual([item.user for item in again], [self.old])
@@ -591,7 +591,7 @@ class WorkerTests(unittest.IsolatedAsyncioTestCase):
 
         # Another worker delivered it: the entry waits for a claim here and is forgotten after the window.
         node._sync_retry_window = 0.05
-        await asyncio.sleep(0.06)
+        await asyncio.sleep(0.1)
         await node._queue_due_rejected_users()
         self.assertEqual(node._sync_retries, {})
 
