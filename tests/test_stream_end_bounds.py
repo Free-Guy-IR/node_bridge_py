@@ -80,7 +80,10 @@ class StreamEndBoundTests(unittest.IsolatedAsyncioTestCase):
         self.server = Server([self.service], config=window)
         await self.server.start("127.0.0.1", 0, ssl=server_ssl)
         self.relay = StoppingRelay(self.server._server.sockets[0].getsockname()[1])
-        self.node = GrpcNode(**node_arguments(await self.relay.start(), server_ca, "stream-end"))
+        port = await self.relay.start()
+        for listening in self.relay.server.sockets:
+            listening.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, SMALL_SOCKET_BUFFER)
+        self.node = GrpcNode(**node_arguments(port, server_ca, "stream-end"))
         self.assertIsNotNone(await self.node.get_backend_stats(timeout=5))
         self.paused_at_end = None
         self.paused_when_end_returned = None
