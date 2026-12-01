@@ -71,10 +71,7 @@ class SpeedCapWireTests(unittest.TestCase):
             field_layout(service.SpeedEntry),
             {"email": 1, "down_bps": 2, "up_bps": 3, "revision": 4, "inbound_tags": 5},
         )
-        self.assertEqual(
-            service.SpeedEntry.DESCRIPTOR.fields_by_name["inbound_tags"].label,
-            service.SpeedEntry.DESCRIPTOR.fields_by_name["inbound_tags"].LABEL_REPEATED,
-        )
+        self.assertEqual(list(service.SpeedEntry(inbound_tags=["in-a", "in-b"]).inbound_tags), ["in-a", "in-b"])
         self.assertEqual(
             field_layout(service.SetUserSpeedsRequest), {"entries": 1, "replace_all": 2, "snapshot_revision": 3}
         )
