@@ -5,7 +5,7 @@ from google.protobuf import descriptor_pb2
 from PasarGuardNodeBridge.common import service_pb2 as service
 from PasarGuardNodeBridge.utils import create_proxy
 
-FORK_BACKEND_TYPES = {"XRAY": 0, "WIREGUARD": 1, "SING_BOX": 2, "OPEN_VPN": 3, "L2TP": 5}
+FORK_BACKEND_TYPES = {"XRAY": 0, "WIREGUARD": 1, "OPEN_VPN": 3, "L2TP": 5}
 
 FORK_PROXY_FIELDS = {
     "vmess": (1, "Vmess"),
@@ -97,16 +97,29 @@ class BackendTypeDialectTest(unittest.TestCase):
         values = {value.name: value.number for value in service.BackendType.DESCRIPTOR.values}
         self.assertEqual(values, FORK_BACKEND_TYPES)
 
-    def test_backend_type_two_is_sing_box(self):
-        self.assertEqual(service.BackendType.Name(2), "SING_BOX")
-
     def test_the_mtproto_backend_number_and_name_stay_reserved(self):
         enum = descriptor_pb2.EnumDescriptorProto()
         service.BackendType.DESCRIPTOR.CopyToProto(enum)
-        self.assertEqual([(reserved.start, reserved.end) for reserved in enum.reserved_range], [(4, 4)])
-        self.assertEqual(list(enum.reserved_name), ["MTPROTO"])
+        self.assertIn((4, 4), [(reserved.start, reserved.end) for reserved in enum.reserved_range])
+        self.assertIn("MTPROTO", list(enum.reserved_name))
         with self.assertRaises(ValueError):
             service.BackendType.Name(4)
+
+    def test_backend_type_two_and_the_name_sing_box_stay_reserved(self):
+        enum = descriptor_pb2.EnumDescriptorProto()
+        service.BackendType.DESCRIPTOR.CopyToProto(enum)
+        self.assertEqual([(reserved.start, reserved.end) for reserved in enum.reserved_range], [(4, 4), (2, 2)])
+        self.assertEqual(list(enum.reserved_name), ["MTPROTO", "SING_BOX"])
+        with self.assertRaises(ValueError):
+            service.BackendType.Name(2)
+        with self.assertRaises(ValueError):
+            service.BackendType.Value("SING_BOX")
+
+    def test_a_backend_of_type_two_from_an_older_panel_decodes_as_the_bare_number(self):
+        backend = service.Backend.FromString(bytes([0x08, 0x02, 0x12, 0x02]) + b"{}")
+        self.assertEqual(backend.type, 2)
+        self.assertEqual(backend.config, "{}")
+        self.assertNotIn(backend.type, service.BackendType.values())
 
 
 class ProxyFieldDialectTest(unittest.TestCase):
