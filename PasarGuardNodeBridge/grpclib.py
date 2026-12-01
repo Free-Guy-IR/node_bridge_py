@@ -640,6 +640,17 @@ class Node(PasarGuardNode):
                 )
                 return FailedUsers(users, rejected=rejected, detail=e.message if rejected else str(e))
 
+    async def set_user_speeds(
+        self, request: service.SetUserSpeedsRequest, timeout: int | None = None
+    ) -> service.SetUserSpeedsResponse:
+        timeout = timeout or self._default_timeout
+        async with self._node_lock:
+            return await self._handle_grpc_request(
+                method=self._client.SetUserSpeeds,
+                request=request,
+                timeout=timeout,
+            )
+
     async def list_routing_rules(self, timeout: int | None = None) -> service.RoutingRulesResponse | None:
         timeout = timeout or self._default_timeout
         return await self._handle_grpc_request(

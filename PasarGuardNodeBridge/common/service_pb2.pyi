@@ -40,7 +40,7 @@ class Empty(_message.Message):
     def __init__(self) -> None: ...
 
 class BaseInfoResponse(_message.Message):
-    __slots__ = ("started", "core_version", "node_version", "supported_backends", "filter_rules_stripped", "filter_strip_reason", "stripped_rule_tags")
+    __slots__ = ("started", "core_version", "node_version", "supported_backends", "filter_rules_stripped", "filter_strip_reason", "stripped_rule_tags", "supports_speed_cap")
     STARTED_FIELD_NUMBER: _ClassVar[int]
     CORE_VERSION_FIELD_NUMBER: _ClassVar[int]
     NODE_VERSION_FIELD_NUMBER: _ClassVar[int]
@@ -48,6 +48,7 @@ class BaseInfoResponse(_message.Message):
     FILTER_RULES_STRIPPED_FIELD_NUMBER: _ClassVar[int]
     FILTER_STRIP_REASON_FIELD_NUMBER: _ClassVar[int]
     STRIPPED_RULE_TAGS_FIELD_NUMBER: _ClassVar[int]
+    SUPPORTS_SPEED_CAP_FIELD_NUMBER: _ClassVar[int]
     started: bool
     core_version: str
     node_version: str
@@ -55,7 +56,8 @@ class BaseInfoResponse(_message.Message):
     filter_rules_stripped: bool
     filter_strip_reason: str
     stripped_rule_tags: _containers.RepeatedScalarFieldContainer[str]
-    def __init__(self, started: bool = ..., core_version: _Optional[str] = ..., node_version: _Optional[str] = ..., supported_backends: _Optional[_Iterable[str]] = ..., filter_rules_stripped: bool = ..., filter_strip_reason: _Optional[str] = ..., stripped_rule_tags: _Optional[_Iterable[str]] = ...) -> None: ...
+    supports_speed_cap: bool
+    def __init__(self, started: bool = ..., core_version: _Optional[str] = ..., node_version: _Optional[str] = ..., supported_backends: _Optional[_Iterable[str]] = ..., filter_rules_stripped: bool = ..., filter_strip_reason: _Optional[str] = ..., stripped_rule_tags: _Optional[_Iterable[str]] = ..., supports_speed_cap: bool = ...) -> None: ...
 
 class Backend(_message.Message):
     __slots__ = ("type", "config", "users", "keep_alive", "exclude_inbounds")
@@ -332,6 +334,48 @@ class UsersChunk(_message.Message):
     index: int
     last: bool
     def __init__(self, users: _Optional[_Iterable[_Union[User, _Mapping]]] = ..., index: _Optional[int] = ..., last: bool = ...) -> None: ...
+
+class SpeedEntry(_message.Message):
+    __slots__ = ("email", "down_bps", "up_bps", "revision")
+    EMAIL_FIELD_NUMBER: _ClassVar[int]
+    DOWN_BPS_FIELD_NUMBER: _ClassVar[int]
+    UP_BPS_FIELD_NUMBER: _ClassVar[int]
+    REVISION_FIELD_NUMBER: _ClassVar[int]
+    email: str
+    down_bps: int
+    up_bps: int
+    revision: int
+    def __init__(self, email: _Optional[str] = ..., down_bps: _Optional[int] = ..., up_bps: _Optional[int] = ..., revision: _Optional[int] = ...) -> None: ...
+
+class SetUserSpeedsRequest(_message.Message):
+    __slots__ = ("entries", "replace_all", "snapshot_revision")
+    ENTRIES_FIELD_NUMBER: _ClassVar[int]
+    REPLACE_ALL_FIELD_NUMBER: _ClassVar[int]
+    SNAPSHOT_REVISION_FIELD_NUMBER: _ClassVar[int]
+    entries: _containers.RepeatedCompositeFieldContainer[SpeedEntry]
+    replace_all: bool
+    snapshot_revision: int
+    def __init__(self, entries: _Optional[_Iterable[_Union[SpeedEntry, _Mapping]]] = ..., replace_all: bool = ..., snapshot_revision: _Optional[int] = ...) -> None: ...
+
+class SpeedRejection(_message.Message):
+    __slots__ = ("email", "backend", "reason")
+    EMAIL_FIELD_NUMBER: _ClassVar[int]
+    BACKEND_FIELD_NUMBER: _ClassVar[int]
+    REASON_FIELD_NUMBER: _ClassVar[int]
+    email: str
+    backend: str
+    reason: str
+    def __init__(self, email: _Optional[str] = ..., backend: _Optional[str] = ..., reason: _Optional[str] = ...) -> None: ...
+
+class SetUserSpeedsResponse(_message.Message):
+    __slots__ = ("rejected", "high_water", "stale")
+    REJECTED_FIELD_NUMBER: _ClassVar[int]
+    HIGH_WATER_FIELD_NUMBER: _ClassVar[int]
+    STALE_FIELD_NUMBER: _ClassVar[int]
+    rejected: _containers.RepeatedCompositeFieldContainer[SpeedRejection]
+    high_water: int
+    stale: _containers.RepeatedScalarFieldContainer[str]
+    def __init__(self, rejected: _Optional[_Iterable[_Union[SpeedRejection, _Mapping]]] = ..., high_water: _Optional[int] = ..., stale: _Optional[_Iterable[str]] = ...) -> None: ...
 
 class RoutingRule(_message.Message):
     __slots__ = ("outbound_tag", "rule_tag")

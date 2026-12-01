@@ -15,6 +15,7 @@ message BaseInfoResponse {
   bool filter_rules_stripped = 5;
   string filter_strip_reason = 6;
   repeated string stripped_rule_tags = 7;
+  bool supports_speed_cap = 8;
 }
 
 enum BackendType {
@@ -214,6 +215,31 @@ message UsersChunk {
   bool last = 3;
 }
 
+message SpeedEntry {
+  string email = 1;
+  uint64 down_bps = 2;
+  uint64 up_bps = 3;
+  uint64 revision = 4;
+}
+
+message SetUserSpeedsRequest {
+  repeated SpeedEntry entries = 1;
+  bool replace_all = 2;
+  uint64 snapshot_revision = 3;
+}
+
+message SpeedRejection {
+  string email = 1;
+  string backend = 2;
+  string reason = 3;
+}
+
+message SetUserSpeedsResponse {
+  repeated SpeedRejection rejected = 1;
+  uint64 high_water = 2;
+  repeated string stale = 3;
+}
+
 // Service for node management and connection
 // Routing (mirrors xray app/router/command, node-friendly shapes)
 message RoutingRule {
@@ -287,6 +313,7 @@ service NodeService {
   rpc SyncUser (stream User) returns (Empty) {}
   rpc SyncUsers (Users) returns (Empty) {}
   rpc SyncUsersChunked (stream UsersChunk) returns (Empty) {}
+  rpc SetUserSpeeds (SetUserSpeedsRequest) returns (SetUserSpeedsResponse) {}
   rpc ListRoutingRules (Empty) returns (RoutingRulesResponse) {}
   rpc GetBalancerInfo (BalancerInfoRequest) returns (BalancerInfoResponse) {}
   rpc TestRoute (TestRouteRequest) returns (RouteResult) {}

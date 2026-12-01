@@ -79,6 +79,10 @@ class NodeServiceBase(abc.ABC):
         pass
 
     @abc.abstractmethod
+    async def SetUserSpeeds(self, stream: 'grpclib.server.Stream[PasarGuardNodeBridge.common.service_pb2.SetUserSpeedsRequest, PasarGuardNodeBridge.common.service_pb2.SetUserSpeedsResponse]') -> None:
+        pass
+
+    @abc.abstractmethod
     async def ListRoutingRules(self, stream: 'grpclib.server.Stream[PasarGuardNodeBridge.common.service_pb2.Empty, PasarGuardNodeBridge.common.service_pb2.RoutingRulesResponse]') -> None:
         pass
 
@@ -199,6 +203,12 @@ class NodeServiceBase(abc.ABC):
                 grpclib.const.Cardinality.STREAM_UNARY,
                 PasarGuardNodeBridge.common.service_pb2.UsersChunk,
                 PasarGuardNodeBridge.common.service_pb2.Empty,
+            ),
+            '/service.NodeService/SetUserSpeeds': grpclib.const.Handler(
+                self.SetUserSpeeds,
+                grpclib.const.Cardinality.UNARY_UNARY,
+                PasarGuardNodeBridge.common.service_pb2.SetUserSpeedsRequest,
+                PasarGuardNodeBridge.common.service_pb2.SetUserSpeedsResponse,
             ),
             '/service.NodeService/ListRoutingRules': grpclib.const.Handler(
                 self.ListRoutingRules,
@@ -337,6 +347,12 @@ class NodeServiceStub:
             '/service.NodeService/SyncUsersChunked',
             PasarGuardNodeBridge.common.service_pb2.UsersChunk,
             PasarGuardNodeBridge.common.service_pb2.Empty,
+        )
+        self.SetUserSpeeds = grpclib.client.UnaryUnaryMethod(
+            channel,
+            '/service.NodeService/SetUserSpeeds',
+            PasarGuardNodeBridge.common.service_pb2.SetUserSpeedsRequest,
+            PasarGuardNodeBridge.common.service_pb2.SetUserSpeedsResponse,
         )
         self.ListRoutingRules = grpclib.client.UnaryUnaryMethod(
             channel,

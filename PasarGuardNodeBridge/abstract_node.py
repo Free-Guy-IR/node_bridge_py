@@ -89,6 +89,12 @@ class PasarGuardNode(Controller, ABC):
         raise NotImplementedError
 
     @abstractmethod
+    async def set_user_speeds(
+        self, request: service.SetUserSpeedsRequest, timeout: int | None = None
+    ) -> service.SetUserSpeedsResponse:
+        raise NotImplementedError
+
+    @abstractmethod
     async def list_routing_rules(self, timeout: int | None = None) -> service.RoutingRulesResponse | None:
         raise NotImplementedError
 
