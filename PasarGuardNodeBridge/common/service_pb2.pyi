@@ -336,16 +336,18 @@ class UsersChunk(_message.Message):
     def __init__(self, users: _Optional[_Iterable[_Union[User, _Mapping]]] = ..., index: _Optional[int] = ..., last: bool = ...) -> None: ...
 
 class SpeedEntry(_message.Message):
-    __slots__ = ("email", "down_bps", "up_bps", "revision")
+    __slots__ = ("email", "down_bps", "up_bps", "revision", "inbound_tags")
     EMAIL_FIELD_NUMBER: _ClassVar[int]
     DOWN_BPS_FIELD_NUMBER: _ClassVar[int]
     UP_BPS_FIELD_NUMBER: _ClassVar[int]
     REVISION_FIELD_NUMBER: _ClassVar[int]
+    INBOUND_TAGS_FIELD_NUMBER: _ClassVar[int]
     email: str
     down_bps: int
     up_bps: int
     revision: int
-    def __init__(self, email: _Optional[str] = ..., down_bps: _Optional[int] = ..., up_bps: _Optional[int] = ..., revision: _Optional[int] = ...) -> None: ...
+    inbound_tags: _containers.RepeatedScalarFieldContainer[str]
+    def __init__(self, email: _Optional[str] = ..., down_bps: _Optional[int] = ..., up_bps: _Optional[int] = ..., revision: _Optional[int] = ..., inbound_tags: _Optional[_Iterable[str]] = ...) -> None: ...
 
 class SetUserSpeedsRequest(_message.Message):
     __slots__ = ("entries", "replace_all", "snapshot_revision")

@@ -21,6 +21,20 @@ NODE_AND_CORE_VECTOR = bytes.fromhex(
 )
 
 
+NODE_AND_CORE_SCOPED_VECTOR = bytes.fromhex(
+    "0a1f0a0231321080ade20420072a08766c6573732d696e2a08766d6573732d696e0a0b0a02313318c096b1022008"
+)
+
+
+def scoped_request():
+    return service.SetUserSpeedsRequest(
+        entries=[
+            service.SpeedEntry(email="12", down_bps=10_000_000, revision=7, inbound_tags=["vless-in", "vmess-in"]),
+            service.SpeedEntry(email="13", up_bps=5_000_000, revision=8),
+        ],
+    )
+
+
 def shared_request():
     return service.SetUserSpeedsRequest(
         replace_all=True,
@@ -44,8 +58,23 @@ class SpeedCapWireTests(unittest.TestCase):
         parsed.ParseFromString(NODE_AND_CORE_VECTOR)
         self.assertEqual(parsed, shared_request())
 
+    def test_the_scoped_request_bytes_match_the_node_and_core_vector(self):
+        self.assertEqual(scoped_request().SerializeToString(), NODE_AND_CORE_SCOPED_VECTOR)
+        parsed = service.SetUserSpeedsRequest()
+        parsed.ParseFromString(NODE_AND_CORE_SCOPED_VECTOR)
+        self.assertEqual(parsed, scoped_request())
+        self.assertEqual(list(parsed.entries[0].inbound_tags), ["vless-in", "vmess-in"])
+        self.assertEqual(list(parsed.entries[1].inbound_tags), [])
+
     def test_field_numbers_match_the_node_proto(self):
-        self.assertEqual(field_layout(service.SpeedEntry), {"email": 1, "down_bps": 2, "up_bps": 3, "revision": 4})
+        self.assertEqual(
+            field_layout(service.SpeedEntry),
+            {"email": 1, "down_bps": 2, "up_bps": 3, "revision": 4, "inbound_tags": 5},
+        )
+        self.assertEqual(
+            service.SpeedEntry.DESCRIPTOR.fields_by_name["inbound_tags"].label,
+            service.SpeedEntry.DESCRIPTOR.fields_by_name["inbound_tags"].LABEL_REPEATED,
+        )
         self.assertEqual(
             field_layout(service.SetUserSpeedsRequest), {"entries": 1, "replace_all": 2, "snapshot_revision": 3}
         )
@@ -130,6 +159,11 @@ class SpeedCapTransportTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(list(response.stale), ["13"])
         self.assertEqual(self.received, [("PUT", "/user/speeds", shared_request())])
 
+    async def test_rest_carries_the_scope_unchanged(self):
+        node = self.plain_rest_node()
+        await node.set_user_speeds(scoped_request())
+        self.assertEqual(self.received, [("PUT", "/user/speeds", scoped_request())])
+
     async def test_rest_hands_the_panel_the_status_the_node_answered(self):
         node = self.plain_rest_node()
         self.status = 501
@@ -149,6 +183,18 @@ class SpeedCapTransportTests(unittest.IsolatedAsyncioTestCase):
         response = await asyncio.wait_for(node.set_user_speeds(shared_request()), timeout=5)
         self.assertEqual(response.high_water, 9)
         self.assertEqual(seen, [(shared_request(), True)])
+
+    async def test_grpc_carries_the_scope_unchanged(self):
+        node = self.make_node(GrpcNode)
+        seen = []
+
+        async def set_user_speeds(request, metadata=None):
+            seen.append(request)
+            return service.SetUserSpeedsResponse()
+
+        node._client = SimpleNamespace(SetUserSpeeds=set_user_speeds)
+        await asyncio.wait_for(node.set_user_speeds(scoped_request()), timeout=5)
+        self.assertEqual(seen, [scoped_request()])
 
 
 if __name__ == "__main__":

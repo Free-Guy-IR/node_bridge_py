@@ -220,6 +220,7 @@ message SpeedEntry {
   uint64 down_bps = 2;
   uint64 up_bps = 3;
   uint64 revision = 4;
+  repeated string inbound_tags = 5;
 }
 
 message SetUserSpeedsRequest {
