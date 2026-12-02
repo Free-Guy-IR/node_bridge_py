@@ -21,11 +21,12 @@ message BaseInfoResponse {
 enum BackendType {
   XRAY = 0;
   WIREGUARD = 1;
-  SING_BOX = 2;
   OPEN_VPN = 3;
   L2TP = 5;
   reserved 4;
   reserved "MTPROTO";
+  reserved 2;
+  reserved "SING_BOX";
 }
 
 message Backend {
@@ -148,8 +149,6 @@ message Hysteria {
     string auth = 1;
 }
 
-// sing-box Hysteria2 inbound user credential (distinct from xray-core's
-// native "Hysteria" v1 auth string above — Hysteria2 uses a password).
 message Hysteria2 {
     string password = 1;
 }
